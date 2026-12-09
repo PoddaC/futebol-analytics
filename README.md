@@ -7,41 +7,59 @@ Aplicação de análise de partidas de futebol com dados abertos do [StatsBomb](
 Transformar os eventos de uma partida em informação útil e legível:
 
 - **Perfil de jogador:** estatísticas detalhadas de qualquer jogador da partida.
-- **Sumarização:** resumo em texto dos principais acontecimentos do jogo.
+- **Sumarização:** resumo em texto dos principais acontecimentos do jogo, gerado por LLM.
 - **Narração personalizada:** narração da partida nos estilos formal, humorístico ou técnico.
 
 O projeto terá duas versões independentes com as mesmas funcionalidades:
 
-1. **FastAPI + LLM:** uma API REST.
-2. **Streamlit + LangChain:** interface interativa com um agente ReAct.
-
-> 🚧 Em desenvolvimento. Concluído até agora: integração com o StatsBomb, extração de eventos e perfil de jogador.
+1. **FastAPI + LLM:** uma API REST. ✅
+2. **Streamlit + LangChain:** interface interativa com um agente ReAct. 🚧 Versão inicial pronta; agente em desenvolvimento.
 
 ## Estrutura
 
 ```
 app/
-├── core/                 # lógica compartilhada pelas duas versões
+├── core/                     # dados e estatísticas (compartilhado pelas duas versões)
 │   ├── statsbomb_client.py   # busca os dados brutos de uma partida
 │   ├── events.py             # gols, assistências, cartões, substituições
-│   └── player_stats.py       # perfil e estatísticas de jogadores
-docs/                     # exemplos de saída
-tests/                    # testes (rodam offline)
+│   ├── player_stats.py       # perfil e estatísticas de jogadores
+│   └── team_stats.py         # estatísticas por time
+├── llm/                      # integração com o LLM (Groq)
+│   ├── client.py             # chamada à API da Groq
+│   ├── context.py            # resumo compacto da partida enviado ao modelo
+│   ├── prompts.py            # prompts e estilos de narração
+│   ├── summarizer.py         # sumarização
+│   └── narrator.py           # narração personalizada
+├── api/                      # versão FastAPI
+│   ├── schemas.py            # modelos Pydantic (entrada e saída)
+│   └── main.py               # endpoints
+└── streamlit_app/            # versão Streamlit
+    └── Home.py               # interface
+docs/exemplos.md              # saídas reais (sumarização, narrações, perfil)
+scripts/gerar_exemplos.py     # gera o docs/exemplos.md
+tests/                        # testes (rodam offline, sem gastar tokens)
 ```
 
 ## Como configurar
 
-Requer Python 3.10 ou superior.
+Requer Python 3.10 ou superior e uma chave gratuita da [Groq](https://console.groq.com/keys).
 
 ```bash
-git clone <url-do-repositorio>
+git clone https://github.com/PoddaC/futebol-analytics.git
 cd futebol-analytics
 
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 
 pip install -r requirements.txt
-cp .env.example .env             # depois coloque sua GROQ_API_KEY no .env
+cp .env.example .env             # Windows: copy .env.example .env
+```
+
+No arquivo `.env`, coloque sua chave:
+
+```
+GROQ_API_KEY=gsk_...
+GROQ_MODEL=openai/gpt-oss-120b
 ```
 
 Para rodar os testes:
@@ -50,63 +68,98 @@ Para rodar os testes:
 pytest
 ```
 
-## Exemplos
+## API (FastAPI)
 
-Os exemplos usam a final da Copa do Mundo de 2022 (Argentina x França, `match_id=3869685`).
-
-### Dados brutos de uma partida
-
-```python
-from app.core.statsbomb_client import get_match_data
-
-data = get_match_data(3869685)
-data["events"].shape   # (4407, 94): um evento por linha
-data["lineups"].keys() # dict_keys(['Argentina', 'France'])
+```bash
+uvicorn app.api.main:app --reload
 ```
 
-### Eventos principais
+Abra **http://127.0.0.1:8000/docs** para testar os endpoints pelo navegador.
 
-```python
-from app.core.events import extract_key_events
+| Método | Endpoint | Entrada | Retorna |
+|---|---|---|---|
+| POST | `/match_summary` | `match_id` | Placar, gols, cartões e resumo gerado pelo LLM |
+| POST | `/player_profile` | `match_id`, `player_name` | Perfil e estatísticas do jogador |
+| POST | `/narration` | `match_id`, `style` (`formal`, `humoristico`, `tecnico`) | Narração da partida |
+| GET | `/players` | `match_id` | Lista de jogadores da partida |
 
-key = extract_key_events(data["events"])
-key["score"]             # {'Argentina': 3, 'France': 3}
-key["penalty_shootout"]  # {'Argentina': 4, 'France': 2}
-key["goals"][1]
-# {'minute': 36, 'period': 1, 'team': 'Argentina',
-#  'player': 'Ángel Fabián Di María Hernández', 'assist': 'Alexis Mac Allister',
-#  'type': 'Open Play', 'own_goal': False}
-```
+As entradas e saídas são validadas com Pydantic. Um estilo inválido, por exemplo, retorna erro 422.
 
-### Perfil de jogador
+### Exemplo: perfil de jogador
 
-A busca aceita nome ou apelido, parcial e sem acento (`"messi"`, `"mbappe"`, `"di maria"`).
+Os exemplos usam o clássico **Real Madrid 0 x 4 Barcelona** (La Liga 2015/16, `match_id=266424`).
 
-```python
-from app.core.player_stats import get_player_profile
-
-get_player_profile(data, "messi")
+```bash
+curl -X POST http://127.0.0.1:8000/player_profile \
+  -H "Content-Type: application/json" \
+  -d '{"match_id": 266424, "player_name": "neymar"}'
 ```
 
 ```json
 {
-  "name": "Lionel Andrés Messi Cuccittini",
-  "nickname": "Lionel Messi",
-  "team": "Argentina",
-  "jersey_number": 10,
-  "minutes_played": 124,
+  "match_id": 266424,
+  "name": "Neymar da Silva Santos Junior",
+  "nickname": "Neymar",
+  "team": "Barcelona",
+  "jersey_number": 11,
+  "minutes_played": 92,
   "stats": {
-    "passes": 60, "passes_completed": 49, "pass_accuracy": 81.7,
-    "key_passes": 2, "assists": 0,
-    "shots": 5, "shots_on_target": 4, "goals": 2, "xg": 1.46,
-    "tackles": 2, "interceptions": 0, "dribbles": 3, "fouls_committed": 2
+    "passes": 59, "passes_completed": 52, "pass_accuracy": 88.1,
+    "key_passes": 4, "assists": 1,
+    "shots": 4, "shots_on_target": 3, "goals": 1, "xg": 0.37,
+    "tackles": 0, "interceptions": 1, "dribbles": 5, "fouls_committed": 2
   }
 }
 ```
+
+A busca aceita nome ou apelido, parcial e sem acento (`"neymar"`, `"suarez"`, `"iniesta"`).
+
+### Exemplo: sumarização
+
+```bash
+curl -X POST http://127.0.0.1:8000/match_summary \
+  -H "Content-Type: application/json" \
+  -d '{"match_id": 266424}'
+```
+
+A resposta traz o placar, os gols (com assistência), os cartões e o campo `summary` com o texto do LLM. Exemplos reais de sumarização e das três narrações estão em [`docs/exemplos.md`](docs/exemplos.md).
+
+## Interface (Streamlit)
+
+```bash
+streamlit run app/streamlit_app/Home.py
+```
+
+Abre no navegador (http://localhost:8501). Na barra lateral você escolhe uma partida de exemplo ou digita qualquer ID do StatsBomb. A versão inicial mostra:
+
+- placar (e disputa de pênaltis, se houver);
+- gols com assistência e cartões;
+- perfil de qualquer jogador que entrou em campo.
+
+## Usando direto no Python
+
+```python
+from app.core.statsbomb_client import get_match_data
+from app.core.events import extract_key_events
+from app.core.player_stats import get_player_profile
+from app.llm.summarizer import summarize_match
+from app.llm.narrator import narrate_match
+
+data = get_match_data(266424)
+extract_key_events(data["events"])["score"]  # {'Real Madrid': 0, 'Barcelona': 4}
+get_player_profile(data, "suarez")
+summarize_match(data)
+narrate_match(data, style="humoristico")
+```
+
+## Como o LLM é usado
+
+O modelo não recebe os milhares de eventos brutos da partida. `app/llm/context.py` monta um resumo compacto (placar, gols com assistência, cartões, substituições e estatísticas dos times), com os nomes conhecidos dos jogadores ("Neymar" em vez de "Neymar da Silva Santos Junior"). Isso economiza tokens e diminui a chance de o modelo inventar lances. Os prompts proíbem explicitamente citar algo que não esteja nos dados.
 
 ## Notas sobre os dados
 
 - O período 5 do StatsBomb é a disputa de pênaltis. Ele fica fora do placar e das estatísticas, e aparece separado em `penalty_shootout`.
 - **Desarmes** são eventos `Duel` com `duel_type == "Tackle"`.
 - **Minutos jogados** são calculados a partir das posições do jogador na escalação (`sb.lineups`).
+- **Posse de bola** é estimada pela proporção de passes de cada time.
 - O minuto exibido é o da transmissão: o StatsBomb conta a partir de 0, então somamos 1.

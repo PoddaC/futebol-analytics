@@ -4,10 +4,15 @@ import warnings
 from functools import lru_cache
 
 import pandas as pd
+from requests.exceptions import HTTPError
 from statsbombpy import sb
 
 # O statsbombpy avisa a cada chamada que estamos usando dados abertos (sem credenciais).
 warnings.filterwarnings("ignore", message="credentials were not supplied")
+
+
+class MatchNotFoundError(Exception):
+    """A partida não existe nos dados abertos do StatsBomb."""
 
 
 @lru_cache(maxsize=16)
@@ -22,8 +27,11 @@ def get_match_data(match_id: int) -> dict:
             - "events": DataFrame com todos os eventos da partida
             - "lineups": dict {nome_do_time: DataFrame com a escalação}
     """
-    events = sb.events(match_id=match_id)
-    lineups = sb.lineups(match_id=match_id)
+    try:
+        events = sb.events(match_id=match_id)
+        lineups = sb.lineups(match_id=match_id)
+    except HTTPError as error:
+        raise MatchNotFoundError(f"Partida {match_id} não encontrada nos dados abertos do StatsBomb.") from error
     events = events.sort_values("index").reset_index(drop=True)
     return {"events": events, "lineups": lineups}
 
