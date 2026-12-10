@@ -23,7 +23,10 @@ app/
 │   ├── statsbomb_client.py   # busca os dados brutos de uma partida
 │   ├── events.py             # gols, assistências, cartões, substituições
 │   ├── player_stats.py       # perfil e estatísticas de jogadores
-│   └── team_stats.py         # estatísticas por time
+│   ├── team_stats.py         # estatísticas por time
+│   └── catalog.py            # competições e partidas disponíveis
+├── agent/
+│   └── tools.py              # consultas usadas pelo agente: ranking, comparação, eventos
 ├── llm/                      # integração com o LLM (Groq)
 │   ├── client.py             # chamada à API da Groq
 │   ├── context.py            # resumo compacto da partida enviado ao modelo
@@ -35,6 +38,7 @@ app/
 │   └── main.py               # endpoints
 └── streamlit_app/            # versão Streamlit
     └── Home.py               # interface
+.streamlit/config.toml        # tema da interface
 docs/exemplos.md              # saídas reais (sumarização, narrações, perfil)
 scripts/gerar_exemplos.py     # gera o docs/exemplos.md
 tests/                        # testes (rodam offline, sem gastar tokens)
@@ -130,11 +134,14 @@ A resposta traz o placar, os gols (com assistência), os cartões e o campo `sum
 streamlit run app/streamlit_app/Home.py
 ```
 
-Abre no navegador (http://localhost:8501). Na barra lateral você escolhe uma partida de exemplo ou digita qualquer ID do StatsBomb. A versão inicial mostra:
+Abre no navegador (http://localhost:8501). A ideia é ser um **assistente de análise pós-jogo**: escolher uma partida e entender, em poucos segundos, o que aconteceu, como aconteceu e quem fez a diferença.
 
-- placar (e disputa de pênaltis, se houver);
-- gols com assistência e cartões;
-- perfil de qualquer jogador que entrou em campo.
+- **Barra lateral:** escolha a competição e a partida (ou digite um ID do StatsBomb em "Buscar por ID").
+- **Placar:** resultado, autores dos gols, data, fase e estádio.
+- **Estatísticas dos times:** posse, finalizações, xG, passes, escanteios e faltas lado a lado.
+- **Resumo:** texto gerado pela Groq (sob demanda, para não gastar cota) e linha do tempo com gols, cartões e substituições.
+- **Narração:** escolha o estilo (formal, humorístico ou técnico) e gere a narração.
+- **Jogadores:** perfil de qualquer jogador que entrou em campo, comparado à média do time.
 
 ## Usando direto no Python
 
@@ -154,7 +161,7 @@ narrate_match(data, style="humoristico")
 
 ## Como o LLM é usado
 
-O modelo não recebe os milhares de eventos brutos da partida. `app/llm/context.py` monta um resumo compacto (placar, gols com assistência, cartões, substituições e estatísticas dos times), com os nomes conhecidos dos jogadores ("Neymar" em vez de "Neymar da Silva Santos Junior"). Isso economiza tokens e diminui a chance de o modelo inventar lances. Os prompts proíbem explicitamente citar algo que não esteja nos dados.
+O modelo não recebe os milhares de eventos brutos da partida. `app/llm/context.py` monta um resumo compacto: placar final e do intervalo, uma **linha do tempo única em ordem cronológica** (gols com assistência, parte do corpo e placar parcial; cartões com o tipo exato; substituições) e as estatísticas dos times, com os nomes conhecidos dos jogadores ("Neymar" em vez de "Neymar da Silva Santos Junior"). Isso economiza tokens e diminui a chance de o modelo inventar ou embaralhar lances. Os prompts proíbem citar qualquer coisa que não esteja nos dados (estádio, tipo de jogada, segundo amarelo etc.).
 
 ## Notas sobre os dados
 

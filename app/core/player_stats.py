@@ -48,9 +48,12 @@ def find_player(lineups: dict, query: str) -> dict | None:
     for p in candidates:  # 1º: correspondência exata
         if q in (_normalize(p["name"]), _normalize(p["nickname"] or "")):
             return p
-    for p in candidates:  # 2º: correspondência parcial, priorizando quem jogou
-        if p["played"] and (q in _normalize(p["name"]) or q in _normalize(p["nickname"] or "")):
-            return p
+    # 2º: parcial no apelido (o nome conhecido); 3º: parcial no nome completo.
+    # Assim "suarez" acha Luis Suárez, e não Isco (Francisco Román Alarcón Suárez).
+    for field in ("nickname", "name"):
+        for p in sorted(candidates, key=lambda c: not c["played"]):  # prioriza quem jogou
+            if q in _normalize(p[field] or ""):
+                return p
     return None
 
 

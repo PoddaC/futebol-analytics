@@ -41,6 +41,8 @@ def extract_goals(events: pd.DataFrame) -> list[dict]:
             "player": shot["player"],
             "assist": assist,
             "type": shot.get("shot_type"),  # Open Play, Penalty, Free Kick...
+            "body_part": shot.get("shot_body_part"),  # Right Foot, Left Foot, Head
+            "technique": shot.get("shot_technique"),  # Normal, Volley, Lob...
             "own_goal": False,
         })
 
@@ -54,6 +56,8 @@ def extract_goals(events: pd.DataFrame) -> list[dict]:
             "player": og["player"],
             "assist": None,
             "type": "Own Goal",
+            "body_part": None,
+            "technique": None,
             "own_goal": True,
         })
 
@@ -88,6 +92,32 @@ def extract_substitutions(events: pd.DataFrame) -> list[dict]:
         }
         for _, row in subs.iterrows()
     ]
+
+
+def extract_timeline(events: pd.DataFrame) -> list[dict]:
+    """Gols, cartões e substituições numa única lista em ordem cronológica, com o placar após cada gol.
+
+    Usada pela interface (linha do tempo) e pelo LLM (evita que o modelo embaralhe a ordem dos fatos).
+    """
+    teams = get_teams(events)
+    items = []
+    for g in extract_goals(events):
+        items.append({"kind": "goal", **g})
+    for c in extract_cards(events):
+        items.append({"kind": "card", **c})
+    for s in extract_substitutions(events):
+        items.append({"kind": "substitution", **s})
+
+    # ordem: período, minuto; no mesmo minuto, gol antes de cartão antes de substituição
+    order = {"goal": 0, "card": 1, "substitution": 2}
+    items.sort(key=lambda i: (i["period"], i["minute"], order[i["kind"]]))
+
+    score = {team: 0 for team in teams}
+    for item in items:
+        if item["kind"] == "goal":
+            score[item["team"]] = score.get(item["team"], 0) + 1
+            item["score_after"] = dict(score)
+    return items
 
 
 def extract_shootout(events: pd.DataFrame) -> dict | None:
