@@ -6,7 +6,15 @@ Documentação interativa: http://127.0.0.1:8000/docs
 
 from fastapi import FastAPI, HTTPException, Query
 
+from app.agent.agent import ask, build_agent
+from app.agent.tools import compare_players, query_events
 from app.api.schemas import (
+    AskRequest,
+    AskResponse,
+    CompareRequest,
+    CompareResponse,
+    EventsRequest,
+    EventsResponse,
     MatchRequest,
     MatchSummaryResponse,
     NarrationRequest,
@@ -95,3 +103,34 @@ def players(match_id: int = Query(..., gt=0, examples=[266424])):
         PlayerListItem(**{k: p[k] for k in ("name", "nickname", "team", "jersey_number", "played")})
         for p in list_players(match_data["lineups"])
     ]
+
+
+@app.post("/events", response_model=EventsResponse, tags=["partida"])
+def events(request: EventsRequest):
+    """Lista eventos da partida com filtros por tipo, time, jogador e tempo."""
+    match_data = _load_match(request.match_id)
+    try:
+        rows = query_events(match_data, event_type=request.event_type, team=request.team,
+                            player=request.player_name, period=request.period, limit=request.limit)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    return EventsResponse(match_id=request.match_id, total=len(rows), events=rows)
+
+
+@app.post("/compare_players", response_model=CompareResponse, tags=["jogador"])
+def compare(request: CompareRequest):
+    """Compara as estatísticas de dois jogadores da partida."""
+    match_data = _load_match(request.match_id)
+    try:
+        result = compare_players(match_data, request.player_a, request.player_b, period=request.period)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    return CompareResponse(match_id=request.match_id, players=result)
+
+
+@app.post("/ask", response_model=AskResponse, tags=["agente"])
+def ask_agent(request: AskRequest):
+    """Faz uma pergunta livre ao agente ReAct (ex.: "Quem deu mais passes na partida?")."""
+    match_data = _load_match(request.match_id)
+    result = _run_llm(lambda: ask(build_agent(match_data), request.question))
+    return AskResponse(match_id=request.match_id, question=request.question, **result)

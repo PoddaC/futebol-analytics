@@ -13,7 +13,8 @@ import altair as alt  # noqa: E402
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
-from app.agent.tools import players_stats_table  # noqa: E402
+from app.agent.agent import ask, build_agent  # noqa: E402
+from app.agent.tools import EVENT_TYPES, compare_players, players_stats_table, query_events  # noqa: E402
 from app.core.catalog import list_competitions, list_matches  # noqa: E402
 from app.core.events import extract_key_events, extract_timeline  # noqa: E402
 from app.core.player_stats import get_player_profile, list_players  # noqa: E402
@@ -195,7 +196,8 @@ with st.expander("📊 Estatísticas dos times", expanded=True):
     left.markdown("".join(stat_bar(*row) for row in STAT_ROWS[:half]), unsafe_allow_html=True)
     right.markdown("".join(stat_bar(*row) for row in STAT_ROWS[half:]), unsafe_allow_html=True)
 
-tab_summary, tab_narration, tab_players = st.tabs(["📝 Resumo", "🎙️ Narração", "👤 Jogadores"])
+tab_summary, tab_narration, tab_players, tab_events, tab_agent = st.tabs(
+    ["📝 Resumo", "🎙️ Narração", "👤 Jogadores", "📋 Eventos", "🤖 Assistente"])
 
 # ---------- Aba: Resumo ----------
 
@@ -304,3 +306,156 @@ with tab_players:
             .properties(height=320)
         )
         st.altair_chart(chart, width="stretch")
+
+    # ---------- Comparação direta entre dois jogadores ----------
+
+    st.divider()
+    st.markdown("#### Comparação direta")
+    others = [name for name in options if name != chosen]
+    # Abre contra o destaque do outro time (participação em gols, depois passes)
+    team_of = {p["name"]: p["team"] for p in players}
+    rivals = [n for n in others if team_of[n] != profile["team"]] or others
+    best_rival = max(rivals, key=lambda n: (involvement[n]["goals"] + involvement[n]["assists"],
+                                            involvement[n]["passes"]))
+    rival_default = others.index(best_rival)
+    rival = st.selectbox("Comparar com", others, index=rival_default, format_func=options.get)
+    comparison = compare_players(data, chosen, rival)
+    (name_a, stats_a), (name_b, stats_b) = comparison.items()
+    color_a = HOME_COLOR if stats_a["time"] == home else AWAY_COLOR
+    color_b = HOME_COLOR if stats_b["time"] == home else AWAY_COLOR
+    if color_a == color_b:  # mesmo time: diferencia o segundo jogador
+        color_b = "#B392F0"
+
+    compare_stats = {"gols": "Gols", "assistencias": "Assistências", "finalizacoes": "Finalizações",
+                     "finalizacoes_no_alvo": "No alvo", "xg": "xG", "passes": "Passes",
+                     "precisao_de_passe": "Precisão de passe (%)", "passes_decisivos": "Passes decisivos",
+                     "dribles": "Dribles", "desarmes": "Desarmes", "interceptacoes": "Interceptações",
+                     "faltas": "Faltas"}
+    col_table, col_bars = st.columns([2, 3], gap="large")
+    with col_table:
+        rows = []
+        for key_stat, label in compare_stats.items():
+            a, b = stats_a[key_stat], stats_b[key_stat]
+            better_low = key_stat == "faltas"  # menos faltas é melhor
+            win_a = (a < b) if better_low else (a > b)
+            win_b = (b < a) if better_low else (b > a)
+            rows.append(f"| {'**' + str(a) + '**' if win_a else a} | {label} | {'**' + str(b) + '**' if win_b else b} |")
+        st.markdown(f"| <span style='color:{color_a}'>{name_a}</span> | | <span style='color:{color_b}'>{name_b}</span> |\n"
+                    "|:---:|:---:|:---:|\n" + "\n".join(rows), unsafe_allow_html=True)
+        st.caption("Em negrito: quem levou vantagem em cada estatística.")
+    with col_bars:
+        bar_stats = ["finalizacoes", "passes_decisivos", "dribles", "desarmes", "interceptacoes", "faltas"]
+        bars = pd.DataFrame([{"Estatística": compare_stats[k], "Jogador": n, "Valor": s[k]}
+                             for k in bar_stats for n, s in ((name_a, stats_a), (name_b, stats_b))])
+        st.altair_chart(
+            alt.Chart(bars).mark_bar(cornerRadiusEnd=3).encode(
+                y=alt.Y("Estatística:N", sort=[compare_stats[k] for k in bar_stats], title=None),
+                yOffset=alt.YOffset("Jogador:N", sort=[name_a, name_b]),
+                x=alt.X("Valor:Q", title=None),
+                color=alt.Color("Jogador:N", scale=alt.Scale(domain=[name_a, name_b], range=[color_a, color_b]),
+                                legend=alt.Legend(orient="bottom", title=None)),
+                tooltip=["Jogador", "Estatística", "Valor"],
+            ).properties(height=300),
+            width="stretch",
+        )
+
+# ---------- Aba: Eventos (com filtros) ----------
+
+EVENT_LABELS = {"gol": "⚽ Gols", "cartao": "🟨 Cartões", "finalizacao": "🎯 Finalizações", "assistencia": "🅰️ Assistências",
+                "substituicao": "🔁 Substituições", "falta": "Faltas", "desarme": "Desarmes",
+                "interceptacao": "Interceptações", "drible": "Dribles", "impedimento": "Impedimentos", "passe": "Passes"}
+DETAILS = {"Goal": "Gol", "Saved": "Defendida", "Saved To Post": "Defendida (trave)", "Off T": "Para fora",
+           "Blocked": "Bloqueada", "Post": "Trave", "Wayward": "Sem direção", "Saved Off Target": "Defendida (fora)",
+           "Yellow Card": "Amarelo", "Second Yellow": "Segundo amarelo", "Red Card": "Vermelho",
+           "Incomplete": "Errado", "Out": "Saiu", "Unknown": "Desconhecido", "Pass Offside": "Impedimento",
+           "Injury Clearance": "Bola fora (lesão)", "Won": "Ganhou", "Lost In Play": "Perdeu", "Lost Out": "Perdeu",
+           "Success In Play": "Ganhou", "Success Out": "Ganhou"}
+
+with tab_events:
+    st.markdown("#### Explorar eventos")
+    f1, f2, f3, f4 = st.columns([3, 2, 2, 3])
+    chosen_types = f1.multiselect("Tipo de evento", list(EVENT_LABELS), default=["gol", "cartao"],
+                                  format_func=EVENT_LABELS.get)
+    team_filter = f2.selectbox("Time", ["Todos", home, away])
+    periods_in_match = sorted(p for p in events["period"].unique() if p < 5)
+    period_filter = f3.selectbox("Tempo", ["Todos"] + periods_in_match,
+                                 format_func=lambda p: p if p == "Todos" else PERIODS[p])
+    player_options = ["Todos"] + [p["name"] for p in players]
+    player_filter = f4.selectbox("Jogador", player_options,
+                                 format_func=lambda n: n if n == "Todos" else options[n])
+
+    rows = []
+    for event_type in chosen_types or list(EVENT_LABELS):
+        for row in query_events(data, event_type=event_type,
+                                team=None if team_filter == "Todos" else team_filter,
+                                player=None if player_filter == "Todos" else player_filter,
+                                period=None if period_filter == "Todos" else period_filter, limit=10_000):
+            rows.append({"Minuto": row["minuto"], "Tempo": PERIODS[row["tempo"]], "Tipo": EVENT_LABELS[event_type],
+                         "Time": row["time"], "Jogador": row["jogador"] or "-",
+                         "Detalhe": DETAILS.get(row["detalhe"], row["detalhe"]) if row["detalhe"] else "-"})
+
+    if rows:
+        table = pd.DataFrame(rows).sort_values(["Minuto"]).reset_index(drop=True)
+        counts = table.groupby(["Tipo", "Time"]).size().unstack(fill_value=0)
+        summary = " · ".join(f"{tipo}: " + " x ".join(f"{counts.loc[tipo].get(t, 0)}" for t in (home, away))
+                             for tipo in counts.index)
+        st.caption(f"{len(table)} eventos encontrados  ·  {home} x {away} → {summary}")
+        st.dataframe(table, hide_index=True, width="stretch", height=min(38 * (len(table) + 1), 520))
+    else:
+        st.info("Nenhum evento com esses filtros.")
+
+# ---------- Aba: Assistente (agente ReAct) ----------
+
+def _best_of(team):
+    team_players = [p for p in players if p["team"] == team]
+    pick = max(team_players, key=lambda p: (involvement[p["name"]]["goals"] + involvement[p["name"]]["assists"],
+                                            involvement[p["name"]]["passes"]))
+    return pick["nickname"] or pick["name"]
+
+
+SUGGESTIONS = ["Quem deu mais passes na partida?", "Qual jogador teve mais finalizações no primeiro tempo?",
+               f"Compare {_best_of(home)} e {_best_of(away)}", "Quantas faltas cada time cometeu no segundo tempo?"]
+
+with tab_agent:
+    st.markdown("#### Pergunte sobre a partida")
+    st.caption("Um agente ReAct (LangChain + Groq) escolhe as ferramentas certas, consulta os dados e responde.")
+
+    chat_key, agent_key = ("chat", int(match_id)), ("agent", int(match_id))
+    history = st.session_state.setdefault(chat_key, [])
+
+    def run_question(question):
+        if agent_key not in st.session_state:
+            st.session_state[agent_key] = build_agent(data)
+        previous = [{"role": m["role"], "content": m["content"]} for m in history]
+        result = ask(st.session_state[agent_key], question, previous)
+        history.append({"role": "user", "content": question})
+        history.append({"role": "assistant", "content": result["answer"], "steps": result["steps"]})
+
+    pills_key, pending_key = f"pills_{match_id}", f"pending_{match_id}"
+
+    def on_suggestion():
+        # Guarda a sugestão clicada e limpa a seleção, para a pergunta não se repetir a cada recarga.
+        st.session_state[pending_key] = st.session_state[pills_key]
+        st.session_state[pills_key] = None
+
+    st.pills("Sugestões", SUGGESTIONS, label_visibility="collapsed", key=pills_key, on_change=on_suggestion)
+    typed = st.chat_input("Ex.: Quem desarmou mais no segundo tempo?")
+    question = typed or st.session_state.pop(pending_key, None)
+    if question:
+        try:
+            with st.spinner("O agente está consultando os dados..."):
+                run_question(question)
+        except LLMConfigError:
+            st.warning("Configure a GROQ_API_KEY no arquivo .env para usar o assistente.")
+        except Exception as error:  # limite de uso, rede etc.
+            st.error(f"O assistente não conseguiu responder agora. Detalhe: {error}")
+
+    for message in history:
+        with st.chat_message(message["role"], avatar="🧑" if message["role"] == "user" else "🤖"):
+            st.markdown(message["content"])
+            if message.get("steps"):
+                with st.expander(f"🔧 Ferramentas usadas ({len(message['steps'])})"):
+                    for step in message["steps"]:
+                        args = ", ".join(f"{k}={v!r}" for k, v in step["args"].items()) or "sem argumentos"
+                        st.markdown(f"**{step['tool']}**({args})")
+                        st.code(step["result"][:800] + ("…" if len(step["result"]) > 800 else ""), language="json")

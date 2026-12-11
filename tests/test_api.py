@@ -78,3 +78,43 @@ def test_missing_api_key(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     with pytest.raises(llm_client.LLMConfigError):
         llm_client.chat("system", "user")
+
+
+def test_events_with_filters(api):
+    response = api.post("/events", json={"match_id": 1, "event_type": "cartao", "team": "Time B"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1 and body["events"][0]["detalhe"] == "Yellow Card"
+
+
+def test_events_invalid_type(api):
+    response = api.post("/events", json={"match_id": 1, "event_type": "golaço"})
+    assert response.status_code == 422
+
+
+def test_compare_players(api):
+    response = api.post("/compare_players", json={"match_id": 1, "player_a": "ana", "player_b": "lucas"})
+    assert response.status_code == 200
+    assert response.json()["players"]["Ana"]["assistencias"] == 1
+
+
+def test_compare_player_not_found(api):
+    response = api.post("/compare_players", json={"match_id": 1, "player_a": "ana", "player_b": "Pelé"})
+    assert response.status_code == 404
+
+
+def test_ask_agent(api, monkeypatch):
+    from langchain_core.messages import AIMessage
+
+    from app.agent import agent as agent_module
+    from tests.test_agent import fake_model, tool_call
+
+    monkeypatch.setattr(agent_module, "default_model", lambda: fake_model(
+        tool_call("ranking_jogadores", {"estatistica": "passes", "quantidade": 1}),
+        AIMessage(content="Lucas Lima deu mais passes."),
+    ))
+    response = api.post("/ask", json={"match_id": 1, "question": "Quem deu mais passes?"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["answer"] == "Lucas Lima deu mais passes."
+    assert body["steps"][0]["tool"] == "ranking_jogadores"
